@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hold'em Club — Multiplayer Texas Hold'em</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+            <path d="M12 2C9 7 4 10.2 4 14.5 4 17.5 6.4 19.5 9 19.5c1.2 0 2.2-.5 3-1.3.8.8 1.8 1.3 3 1.3 2.6 0 5-2 5-5C20 10.2 15 7 12 2zm-1 17.2L9.2 22h5.6L13 19.2h-2z"/>
+          </svg>
+        </span>
+        <div>
+          <h1 class="brand-title">Hold'em Club</h1>
+          <p class="brand-sub">Private Multiplayer Texas Hold'em · Play Chips</p>
+        </div>
+      </div>
+
+      <div class="topbar-meta">
+        <div id="room-header-pills" class="header-room-pills" hidden>
+          <div class="hand-pill">
+            <span class="meta-label">Room</span>
+            <span id="hdr-room-code" class="mono-num">------</span>
+          </div>
+          <div class="hand-pill">
+            <span class="meta-label">Hand</span>
+            <span id="hdr-hand-number" class="mono-num">#0</span>
+          </div>
+          <div id="hdr-street-badge" class="street-badge">Lobby</div>
+          <button id="btn-leave-room" class="btn btn-ghost btn-sm" type="button">
+            Leave
+          </button>
+        </div>
+
+        <div id="user-chip" class="user-chip" hidden>
+          <img id="user-avatar" class="user-avatar" src="" alt="" referrerpolicy="no-referrer" />
+          <span id="user-name" class="user-name"></span>
+          <button id="btn-sign-out" class="btn-inline" type="button">Sign out</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Config Warning Banner (shown only if firebase-config.js still has placeholders) -->
+    <div id="config-banner" class="config-banner" hidden>
+      <div>
+        <strong>Firebase setup required:</strong> Paste your Firebase Web App config into
+        <code>firebase-config.js</code>, enable Google Sign-In, and deploy <code>firestore.rules</code>.
+        See <code>README.md</code> for the 5-minute setup steps.
+      </div>
+    </div>
+
+    <!-- VIEW 1: Auth Gate -->
+    <section id="view-auth" class="center-stage">
+      <div class="auth-card">
+        <div class="auth-badge">Player-to-Player · Zero Real Money</div>
+        <h2 class="auth-title">Sit at a private table with friends.</h2>
+        <p class="auth-copy">
+          Sign in with your Google account to host a private Texas Hold'em room, set custom
+          starting casino chips, invite friends with a link, and track the final leaderboard.
+        </p>
+
+        <div class="chip-showcase" aria-hidden="true">
+          <span class="casino-chip chip-white">10</span>
+          <span class="casino-chip chip-red">25</span>
+          <span class="casino-chip chip-green">100</span>
+          <span class="casino-chip chip-black">500</span>
+          <span class="casino-chip chip-gold">1K</span>
+        </div>
+
+        <button id="btn-google-signin" class="btn btn-primary btn-google" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path fill="currentColor" d="M21.35 11.1h-9.18v2.92h5.27c-.23 1.48-1.71 4.35-5.27 4.35-3.17 0-5.76-2.63-5.76-5.87s2.59-5.87 5.76-5.87c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.78 4.1 14.68 3.2 12.17 3.2 7.21 3.2 3.2 7.21 3.2 12.17s4.01 8.97 8.97 8.97c5.18 0 8.62-3.64 8.62-8.77 0-.59-.07-1.04-.15-1.27z"/>
+          </svg>
+          Continue with Google
+        </button>
+        <p id="auth-error" class="form-error" hidden></p>
+      </div>
+    </section>
+
+    <!-- VIEW 2: Lobby (Create or Join Room) -->
+    <section id="view-lobby" class="lobby-grid" hidden>
+      <!-- Create Room Card -->
+      <div class="lobby-card">
+        <div class="panel-head">
+          <h2 class="panel-title">Create a Poker Room</h2>
+          <span class="panel-kicker">You set the starting casino chips and invite players</span>
+        </div>
+
+        <form id="form-create-room" class="form-stack">
+          <div class="field-group">
+            <label class="field-label" for="input-room-name">Room Name</label>
+            <input
+              id="input-room-name"
+              class="text-input"
+              type="text"
+              maxlength="40"
+              placeholder="Friday Night Table"
+              required
+            />
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="input-starting-chips">Starting Casino Chips (per player)</label>
+            <div class="preset-row" role="group" aria-label="Starting chip presets">
+              <button type="button" class="preset-btn" data-chips="1000">1,000</button>
+              <button type="button" class="preset-btn is-active" data-chips="2500">2,500</button>
+              <button type="button" class="preset-btn" data-chips="5000">5,000</button>
+              <button type="button" class="preset-btn" data-chips="10000">10,000</button>
+            </div>
+            <input
+              id="input-starting-chips"
+              class="text-input mono-num"
+              type="number"
+              min="100"
+              max="1000000"
+              step="100"
+              value="2500"
+              required
+            />
+          </div>
+
+          <div class="field-row">
+            <div class="field-group">
+              <label class="field-label" for="select-blinds">Blinds (SB / BB)</label>
+              <select id="select-blinds" class="text-input mono-num">
+                <option value="5">5 / 10</option>
+                <option value="10">10 / 20</option>
+                <option value="25" selected>25 / 50</option>
+                <option value="50">50 / 100</option>
+                <option value="100">100 / 200</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="select-max-players">Max Seats</label>
+              <select id="select-max-players" class="text-input mono-num">
+                <option value="2">2 Players</option>
+                <option value="4">4 Players</option>
+                <option value="6" selected>6 Players</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="checkbox-row">
+            <input id="input-allow-rebuy" type="checkbox" checked />
+            <span>Allow busted players to rebuy starting chips</span>
+          </label>
+
+          <button id="btn-create-room" class="btn btn-primary btn-full" type="submit">
+            Create Room &amp; Get Invite Link
+          </button>
+        </form>
+      </div>
+
+      <!-- Join Room Card -->
+      <div class="lobby-card">
+        <div class="panel-head">
+          <h2 class="panel-title">Join an Existing Room</h2>
+          <span class="panel-kicker">Enter the 6-character code shared by the host</span>
+        </div>
+
+        <form id="form-join-room" class="form-stack">
+          <div class="field-group">
+            <label class="field-label" for="input-join-code">Room Code</label>
+            <input
+              id="input-join-code"
+              class="text-input mono-num code-input"
+              type="text"
+              maxlength="6"
+              placeholder="A7K9PQ"
+              autocomplete="off"
+              required
+            />
+          </div>
+
+          <button id="btn-join-room" class="btn btn-secondary btn-full" type="submit">
+            Join Table
+          </button>
+          <p id="lobby-error" class="form-error" hidden></p>
+        </form>
+
+        <div class="lobby-rules-note">
+          <h3 class="panel-subtitle">How it works</h3>
+          <ul class="mini-list">
+            <li>Private hole cards are stored per-user in Firestore and locked so other players cannot read them.</li>
+            <li>Betting rounds advance automatically from <strong>Pre-Flop</strong> to <strong>Flop</strong>, <strong>Turn</strong>, <strong>River</strong>, and <strong>Showdown</strong>.</li>
+            <li>Any player can call a <strong>Vote to End Room</strong> to close the session and view the final chip leaderboard.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: Live Poker Table -->
+    <main id="view-table" class="workspace" hidden>
+      <!-- Left: Felt Poker Table -->
+      <section class="table-stage" aria-label="Multiplayer poker table">
+        <div class="felt-table">
+          <!-- Active End-Room Vote Banner -->
+          <div id="vote-banner" class="vote-banner" hidden>
+            <div class="vote-banner-info">
+              <strong id="vote-banner-title">End-room vote in progress</strong>
+              <span id="vote-banner-count" class="mono-num"></span>
+            </div>
+            <div class="vote-banner-actions">
+              <button id="btn-vote-yes" class="btn btn-primary btn-sm" type="button">
+                Vote End Room
+              </button>
+              <button id="btn-vote-cancel" class="btn btn-ghost btn-sm" type="button" hidden>
+                Withdraw Vote
+              </button>
+            </div>
+          </div>
+
+          <!-- Opponents Row -->
+          <div class="opponents-zone">
+            <div class="seat-header">
+              <div class="seat-title-group">
+                <span class="seat-dot seat-dot-ai" aria-hidden="true"></span>
+                <h2 class="seat-name" id="table-room-title">Table Opponents</h2>
+              </div>
+              <span id="table-blinds-info" class="seat-status mono-num">Blinds 25 / 50</span>
+            </div>
+            <div id="opponents-grid" class="opponents-grid" aria-live="polite"></div>
+          </div>
+
+          <!-- Community Board + Pot -->
+          <div class="board-zone">
+            <div class="board-header">
+              <span class="board-label">Community Board</span>
+              <div class="pot-pill">
+                <span class="casino-chip chip-gold chip-xs" aria-hidden="true">$</span>
+                <span class="pot-label">Pot</span>
+                <span id="pot-amount" class="pot-value mono-num">0</span>
+              </div>
+            </div>
+
+            <div id="community-cards" class="card-row card-row-board" aria-live="polite"></div>
+
+            <!-- Showdown / Status Banner -->
+            <div id="showdown-banner" class="showdown-banner" hidden>
+              <span id="showdown-text"></span>
+            </div>
+
+            <!-- Host Game Flow Controls (Start / Next Hand) -->
+            <div id="host-flow-controls" class="deal-controls" hidden>
+              <button id="btn-start-hand" class="btn btn-primary btn-deal" type="button">
+                Start Hand
+              </button>
+            </div>
+          </div>
+
+          <!-- Your Seat & Betting Controls -->
+          <div class="seat seat-player">
+            <div class="seat-header">
+              <div class="seat-title-group">
+                <span class="seat-dot seat-dot-player" aria-hidden="true"></span>
+                <h2 class="seat-name">Your Hand</h2>
+                <span id="your-dealer-tag" class="dealer-badge" hidden>D</span>
+                <span id="your-turn-tag" class="turn-badge" hidden>Your Turn</span>
+                <span id="your-hand-rank" class="hand-rank-tag" hidden></span>
+              </div>
+              <div class="your-stack-inline">
+                <span class="casino-chip chip-green chip-xs" aria-hidden="true">$</span>
+                <span id="your-chips-inline" class="mono-num">0</span>
+                <button id="btn-toggle-my-cards" class="btn-inline" type="button" aria-pressed="false">
+                  Hide
+                </button>
+              </div>
+            </div>
+
+            <div class="your-seat-body">
+              <div id="my-cards" class="card-row card-row-hole" aria-live="polite"></div>
+
+              <!-- Betting Action Panel -->
+              <div id="betting-panel" class="betting-panel" aria-label="Betting actions">
+                <div class="betting-meta">
+                  <span id="turn-prompt" class="turn-prompt">Waiting for players to join...</span>
+                  <span id="to-call-label" class="to-call-label mono-num"></span>
+                </div>
+
+                <div class="action-buttons-row">
+                  <button id="btn-fold" class="btn btn-danger" type="button" disabled>Fold</button>
+                  <button id="btn-check-call" class="btn btn-secondary" type="button" disabled>Check</button>
+                  <button id="btn-raise" class="btn btn-primary" type="button" disabled>Raise</button>
+                </div>
+
+                <div id="raise-controls" class="raise-controls" hidden>
+                  <div class="raise-presets">
+                    <button type="button" class="chip-preset-btn" data-raise="min">Min</button>
+                    <button type="button" class="chip-preset-btn" data-raise="half">1/2 Pot</button>
+                    <button type="button" class="chip-preset-btn" data-raise="pot">Pot</button>
+                    <button type="button" class="chip-preset-btn" data-raise="allin">All-In</button>
+                  </div>
+                  <div class="raise-slider-row">
+                    <input id="raise-slider" class="raise-slider" type="range" min="0" max="1000" step="5" value="0" />
+                    <input id="raise-input" class="raise-number mono-num" type="number" min="0" step="5" value="0" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Casino Chips, Invite, Players & Action Log -->
+      <aside class="cipher-panel" aria-label="Casino chips and room controls">
+        <!-- Casino Chip Stack Widget -->
+        <div class="panel-section">
+          <div class="panel-head-row">
+            <div>
+              <h2 class="panel-title">Casino Chip Tray</h2>
+              <span class="panel-kicker" id="tray-subtitle">Your play-money bankroll</span>
+            </div>
+            <span id="tray-total-chips" class="tray-balance mono-num">0</span>
+          </div>
+
+          <div id="chip-tray-visual" class="chip-tray-visual" aria-label="Visual chip breakdown"></div>
+
+          <div class="tray-stats">
+            <div class="stat-box">
+              <span class="meta-label">Your Bet</span>
+              <span id="tray-my-bet" class="mono-num">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="meta-label">Buy-In</span>
+              <span id="tray-buy-in" class="mono-num">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="meta-label">Net P/L</span>
+              <span id="tray-net-pl" class="mono-num">0</span>
+            </div>
+          </div>
+
+          <button id="btn-rebuy" class="btn btn-secondary btn-full" type="button" hidden>
+            Rebuy Starting Chips
+          </button>
+        </div>
+
+        <!-- Room Invite & Players Roster -->
+        <div class="panel-section">
+          <div class="panel-head-row">
+            <h3 class="panel-subtitle">Room &amp; Invite</h3>
+            <span id="roster-count" class="mini-tag mono-num">1 / 6</span>
+          </div>
+
+          <div class="invite-row">
+            <input id="invite-link-input" class="text-input mono-num invite-input" type="text" readonly aria-label="Room invite link" />
+            <button id="btn-copy-invite" class="btn btn-primary btn-sm" type="button">Copy Link</button>
+          </div>
+
+          <ul id="roster-list" class="roster-list"></ul>
+
+          <div class="room-footer-actions">
+            <button id="btn-start-vote" class="btn btn-ghost btn-full" type="button">
+              Vote to End Room &amp; Show Leaderboard
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Hand Log -->
+        <div class="panel-section panel-log">
+          <h3 class="panel-subtitle">Table Log</h3>
+          <ul id="action-log" class="action-log" aria-live="polite"></ul>
+        </div>
+      </aside>
+    </main>
+
+    <!-- VIEW 4: Final Leaderboard (After Room Ends by Vote) -->
+    <section id="view-leaderboard" class="center-stage" hidden>
+      <div class="leaderboard-card">
+        <div class="auth-badge">Session Complete · Final Standings</div>
+        <h2 id="lb-room-name" class="auth-title">Final Leaderboard</h2>
+        <p id="lb-summary" class="auth-copy"></p>
+
+        <div id="lb-podium" class="lb-podium"></div>
+
+        <div class="lb-table-wrap">
+          <table class="lb-table">
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Player</th>
+                <th class="num-col">Final Chips</th>
+                <th class="num-col">Net P/L</th>
+                <th class="num-col">Hands Won</th>
+              </tr>
+            </thead>
+            <tbody id="lb-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="lb-actions">
+          <button id="btn-back-lobby" class="btn btn-primary" type="button">
+            Back to Lobby
+          </button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Toast notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- Firebase Modular SDK (v11 via Google's official gstatic CDN) -->
+  <script type="module" src="app.js"></script>
+</body>
+</html>

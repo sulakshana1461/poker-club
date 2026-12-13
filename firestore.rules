@@ -1,0 +1,524 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following Firestore data structures
+// for the multiplayer Texas Hold'em Poker Club application:
+//
+// Collection: /rooms/{roomId}
+// Document ID: 6-character uppercase alphanumeric code (^[A-Z0-9]{6}$)
+// Fields:
+//   - code: string (required, immutable, must equal roomId)
+//   - name: string (required, 1..40 chars) - table display name
+//   - hostUid: string (required, immutable, == auth.uid on create)
+//   - status: string (required, enum: 'lobby' | 'playing' | 'ended')
+//   - startingChips: int (required, immutable, 100..1000000)
+//   - smallBlind: int (required, immutable, 1..100000)
+//   - bigBlind: int (required, immutable, == smallBlind * 2)
+//   - allowRebuy: bool (required, immutable)
+//   - maxPlayers: int (required, immutable, 2..6)
+//   - handNumber: int (required, >= 0, monotonic on update)
+//   - street: string (required, enum: 'waiting'|'preflop'|'flop'|'turn'|'river'|'showdown')
+//   - pot: int (required, 0..100000000)
+//   - currentBet: int (required, 0..100000000)
+//   - minRaise: int (required, 0..100000000, == bigBlind on create)
+//   - dealerIndex: int (required, 0..maxPlayers-1, == 0 on create)
+//   - activeTurnUid: string | null (optional, <= 128 chars)
+//   - communityCards: list (required, 0..5 items, 0 on create)
+//   - seatOrder: list (required, 0..maxPlayers items; [hostUid] on create)
+//   - players: map (required, size <= maxPlayers; {hostUid: ...} on create)
+//   - revealedHands: map (required, size <= maxPlayers; {} on create)
+//   - lastShowdown: map | null (optional, size <= 20)
+//   - actionLog: list (required, <= 25 on create, <= 30 on update)
+//   - endVote: map (required, size <= 10)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// Subcollection: /rooms/{roomId}/privateHands/{uid}
+// Document ID: player's Firebase Auth UID
+// Fields:
+//   - ownerUid: string (required, immutable, must equal {uid})
+//   - handNumber: int (required, >= 1, monotonic on update)
+//   - cards: list (required, exactly 2 card strings or card maps)
+//   - updatedAt: timestamp (required)
+//
+// Subcollection: /rooms/{roomId}/hostSecret/{docId}
+// Document ID: strictly 'deck' (host-only deck state for refresh recovery)
+// Fields:
+//   - Bounded map (<= 10 fields); optional 'deck' list (<= 52), 'handNumber' int, 'updatedAt' timestamp
+//
+// Subcollection: /rooms/{roomId}/joinRequests/{uid}
+// Document ID: requesting player's Firebase Auth UID
+// Fields:
+//   - uid: string (required, immutable, == auth.uid == {uid})
+//   - name: string (required, 1..40 chars)
+//   - photoURL: string (required, <= 500 chars, empty or http(s)://)
+//   - requestedAt: timestamp (required)
+//
+// Subcollection: /rooms/{roomId}/actions/{uid}
+// Document ID: seated player's Firebase Auth UID
+// Fields:
+//   - uid: string (required, immutable, == auth.uid == {uid})
+//   - handNumber: int (required, 0..1000000)
+//   - street: string (required, enum: 'waiting'|'preflop'|'flop'|'turn'|'river'|'showdown')
+//   - action: string (required, enum: 'fold'|'check'|'call'|'raise'|'allin'|'rebuy')
+//   - amount: int (required, 0..10000000)
+//   - seq: int (required, 1..10000000)
+//   - createdAt: timestamp (required)
+//
+// Subcollection: /rooms/{roomId}/votes/{uid}
+// Document ID: seated player's Firebase Auth UID
+// Fields:
+//   - uid: string (required, immutable, == auth.uid == {uid})
+//   - name: string (required, 1..40 chars)
+//   - vote: bool (required, must be true)
+//   - updatedAt: timestamp (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function roomPath(roomId) {
+      return /databases/$(database)/documents/rooms/$(roomId);
+    }
+
+    function roomExists(roomId) {
+      return exists(roomPath(roomId));
+    }
+
+    function getRoomData(roomId) {
+      return get(roomPath(roomId)).data;
+    }
+
+    function isRoomHost(roomId) {
+      return isAuthenticated() &&
+        roomExists(roomId) &&
+        getRoomData(roomId).hostUid == request.auth.uid;
+    }
+
+    function isSeatedInRoom(roomId) {
+      return isAuthenticated() &&
+        roomExists(roomId) &&
+        request.auth.uid in getRoomData(roomId).players;
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidDisplayName(name) {
+      return name is string && name.size() >= 1 && name.size() <= 40;
+    }
+
+    function isValidPhotoURL(url) {
+      return url is string &&
+        url.size() <= 500 &&
+        (url == '' || url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidRoomStatus(status) {
+      return status in ['lobby', 'playing', 'ended'];
+    }
+
+    function isValidStreet(street) {
+      return street in ['waiting', 'preflop', 'flop', 'turn', 'river', 'showdown'];
+    }
+
+    function isValidCard(card) {
+      return (card is string && card.size() >= 2 && card.size() <= 4) ||
+        (card is map && card.size() <= 6);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function allowedRoomFields() {
+      return [
+        'code',
+        'name',
+        'hostUid',
+        'status',
+        'startingChips',
+        'smallBlind',
+        'bigBlind',
+        'allowRebuy',
+        'maxPlayers',
+        'handNumber',
+        'street',
+        'pot',
+        'currentBet',
+        'minRaise',
+        'dealerIndex',
+        'activeTurnUid',
+        'communityCards',
+        'seatOrder',
+        'players',
+        'revealedHands',
+        'lastShowdown',
+        'actionLog',
+        'endVote',
+        'createdAt',
+        'updatedAt'
+      ];
+    }
+
+    function requiredRoomFields() {
+      return [
+        'code',
+        'name',
+        'hostUid',
+        'status',
+        'startingChips',
+        'smallBlind',
+        'bigBlind',
+        'allowRebuy',
+        'maxPlayers',
+        'handNumber',
+        'street',
+        'pot',
+        'currentBet',
+        'minRaise',
+        'dealerIndex',
+        'communityCards',
+        'seatOrder',
+        'players',
+        'revealedHands',
+        'actionLog',
+        'endVote',
+        'createdAt',
+        'updatedAt'
+      ];
+    }
+
+    function isValidRoomBase(data, roomId) {
+      return hasOnlyAllowedFields(allowedRoomFields()) &&
+        hasRequiredFields(requiredRoomFields()) &&
+        isValidRoomCode(roomId) &&
+        data.code == roomId &&
+        isValidDisplayName(data.name) &&
+        data.hostUid is string &&
+        data.hostUid.size() >= 1 &&
+        data.hostUid.size() <= 128 &&
+        isValidRoomStatus(data.status) &&
+        data.startingChips is int &&
+        data.startingChips >= 100 &&
+        data.startingChips <= 1000000 &&
+        data.smallBlind is int &&
+        data.smallBlind >= 1 &&
+        data.smallBlind <= 100000 &&
+        data.bigBlind is int &&
+        data.bigBlind == data.smallBlind * 2 &&
+        data.allowRebuy is bool &&
+        data.maxPlayers is int &&
+        data.maxPlayers >= 2 &&
+        data.maxPlayers <= 6 &&
+        data.handNumber is int &&
+        data.handNumber >= 0 &&
+        data.handNumber <= 1000000 &&
+        isValidStreet(data.street) &&
+        data.pot is int &&
+        data.pot >= 0 &&
+        data.pot <= 100000000 &&
+        data.currentBet is int &&
+        data.currentBet >= 0 &&
+        data.currentBet <= 100000000 &&
+        data.minRaise is int &&
+        data.minRaise >= 0 &&
+        data.minRaise <= 100000000 &&
+        data.dealerIndex is int &&
+        data.dealerIndex >= 0 &&
+        data.dealerIndex < data.maxPlayers &&
+        (!('activeTurnUid' in data) ||
+          data.activeTurnUid == null ||
+          (data.activeTurnUid is string && data.activeTurnUid.size() <= 128)) &&
+        data.communityCards is list &&
+        data.communityCards.size() <= 5 &&
+        data.seatOrder is list &&
+        data.seatOrder.size() <= data.maxPlayers &&
+        data.players is map &&
+        data.players.size() <= data.maxPlayers &&
+        data.revealedHands is map &&
+        data.revealedHands.size() <= data.maxPlayers &&
+        (!('lastShowdown' in data) ||
+          data.lastShowdown == null ||
+          (data.lastShowdown is map && data.lastShowdown.size() <= 20)) &&
+        data.actionLog is list &&
+        data.actionLog.size() <= 30 &&
+        data.endVote is map &&
+        data.endVote.size() <= 10 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoomCreate(data, roomId) {
+      return isValidRoomBase(data, roomId) &&
+        data.hostUid == request.auth.uid &&
+        data.status == 'lobby' &&
+        data.handNumber == 0 &&
+        data.pot == 0 &&
+        data.currentBet == 0 &&
+        data.minRaise == data.bigBlind &&
+        data.dealerIndex == 0 &&
+        data.street == 'waiting' &&
+        data.communityCards.size() == 0 &&
+        data.seatOrder.size() == 1 &&
+        data.seatOrder[0] == request.auth.uid &&
+        data.players.size() == 1 &&
+        request.auth.uid in data.players &&
+        data.revealedHands.size() == 0 &&
+        data.actionLog.size() <= 25;
+    }
+
+    function isValidRoomStatusTransition(prevStatus, nextStatus) {
+      return (prevStatus == 'lobby' && nextStatus in ['lobby', 'playing', 'ended']) ||
+        (prevStatus == 'playing' && nextStatus in ['playing', 'ended']) ||
+        (prevStatus == 'ended' && nextStatus == 'ended');
+    }
+
+    function isValidRoomUpdate(data, roomId) {
+      return isValidRoomBase(data, roomId) &&
+        areImmutableFieldsUnchanged([
+          'code',
+          'hostUid',
+          'startingChips',
+          'smallBlind',
+          'bigBlind',
+          'allowRebuy',
+          'maxPlayers',
+          'createdAt'
+        ]) &&
+        isValidRoomStatusTransition(resource.data.status, data.status) &&
+        data.handNumber >= resource.data.handNumber;
+    }
+
+    function isValidPrivateHand(data, uid) {
+      return hasOnlyAllowedFields(['ownerUid', 'handNumber', 'cards', 'updatedAt']) &&
+        hasRequiredFields(['ownerUid', 'handNumber', 'cards', 'updatedAt']) &&
+        data.ownerUid is string &&
+        data.ownerUid == uid &&
+        data.handNumber is int &&
+        data.handNumber >= 1 &&
+        data.handNumber <= 1000000 &&
+        data.cards is list &&
+        data.cards.size() == 2 &&
+        isValidCard(data.cards[0]) &&
+        isValidCard(data.cards[1]) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHostSecret(data) {
+      return data is map &&
+        data.size() <= 10 &&
+        (!('deck' in data) || (data.deck is list && data.deck.size() <= 52)) &&
+        (!('handNumber' in data) || (data.handNumber is int && data.handNumber >= 0 && data.handNumber <= 1000000)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidJoinRequest(data, uid) {
+      return hasOnlyAllowedFields(['uid', 'name', 'photoURL', 'requestedAt']) &&
+        hasRequiredFields(['uid', 'name', 'photoURL', 'requestedAt']) &&
+        uidUnchanged() &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        data.uid == uid &&
+        isValidDisplayName(data.name) &&
+        isValidPhotoURL(data.photoURL) &&
+        data.requestedAt is timestamp;
+    }
+
+    function isValidPlayerAction(data, uid) {
+      return hasOnlyAllowedFields(['uid', 'handNumber', 'street', 'action', 'amount', 'seq', 'createdAt']) &&
+        hasRequiredFields(['uid', 'handNumber', 'street', 'action', 'amount', 'seq', 'createdAt']) &&
+        uidUnchanged() &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        data.uid == uid &&
+        data.handNumber is int &&
+        data.handNumber >= 0 &&
+        data.handNumber <= 1000000 &&
+        isValidStreet(data.street) &&
+        data.action in ['fold', 'check', 'call', 'raise', 'allin', 'rebuy'] &&
+        data.amount is int &&
+        data.amount >= 0 &&
+        data.amount <= 10000000 &&
+        data.seq is int &&
+        data.seq >= 1 &&
+        data.seq <= 10000000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEndVote(data, uid) {
+      return hasOnlyAllowedFields(['uid', 'name', 'vote', 'updatedAt']) &&
+        hasRequiredFields(['uid', 'name', 'vote', 'updatedAt']) &&
+        uidUnchanged() &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        data.uid == uid &&
+        isValidDisplayName(data.name) &&
+        data.vote is bool &&
+        data.vote == true &&
+        data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /rooms/{roomId} {
+      // Authenticated players can fetch a room by its 6-character code,
+      // but cannot list/enumerate all active rooms.
+      allow get: if isAuthenticated() && isValidRoomCode(roomId);
+      allow list: if false;
+
+      // Any authenticated user can create a new lobby room as its host.
+      allow create: if isAuthenticated() &&
+        isValidRoomCreate(request.resource.data, roomId);
+
+      // Only the room host may mutate room state, with strict schema
+      // and immutable-field enforcement.
+      allow update: if isAuthenticated() &&
+        resource.data.hostUid == request.auth.uid &&
+        isValidRoomUpdate(request.resource.data, roomId);
+
+      // Rooms are archived via status == 'ended', never deleted by clients.
+      allow delete: if false;
+
+      // -------------------------------------------------------------
+      // Private Hole Cards: strictly readable ONLY by the card owner.
+      // Even the room host cannot read another player's private hand.
+      // -------------------------------------------------------------
+      match /privateHands/{uid} {
+        allow get: if isOwner(uid) && roomExists(roomId);
+        allow list: if false;
+
+        allow create: if isRoomHost(roomId) &&
+          isValidPrivateHand(request.resource.data, uid);
+
+        allow update: if isRoomHost(roomId) &&
+          isValidPrivateHand(request.resource.data, uid) &&
+          areImmutableFieldsUnchanged(['ownerUid']) &&
+          request.resource.data.handNumber >= resource.data.handNumber;
+
+        allow delete: if false;
+      }
+
+      // -------------------------------------------------------------
+      // Host Secret Deck: restricted solely to docId == 'deck' and host.
+      // -------------------------------------------------------------
+      match /hostSecret/{docId} {
+        allow get: if docId == 'deck' && isRoomHost(roomId);
+        allow list: if false;
+
+        allow create: if docId == 'deck' &&
+          isRoomHost(roomId) &&
+          isValidHostSecret(request.resource.data);
+
+        allow update: if docId == 'deck' &&
+          isRoomHost(roomId) &&
+          isValidHostSecret(request.resource.data);
+
+        allow delete: if false;
+      }
+
+      // -------------------------------------------------------------
+      // Join Requests: players request a seat; host lists and admits.
+      // -------------------------------------------------------------
+      match /joinRequests/{uid} {
+        allow get: if roomExists(roomId) && (isOwner(uid) || isRoomHost(roomId));
+        allow list: if isRoomHost(roomId);
+
+        allow create: if isOwner(uid) &&
+          roomExists(roomId) &&
+          isValidJoinRequest(request.resource.data, uid);
+
+        allow update: if isOwner(uid) &&
+          roomExists(roomId) &&
+          isValidJoinRequest(request.resource.data, uid) &&
+          uidNotModified();
+
+        allow delete: if roomExists(roomId) && (isOwner(uid) || isRoomHost(roomId));
+      }
+
+      // -------------------------------------------------------------
+      // Player Actions: seated players submit turn actions or rebuys.
+      // -------------------------------------------------------------
+      match /actions/{uid} {
+        allow get: if roomExists(roomId) && (isOwner(uid) || isRoomHost(roomId));
+        allow list: if isRoomHost(roomId);
+
+        allow create: if isOwner(uid) &&
+          isSeatedInRoom(roomId) &&
+          isValidPlayerAction(request.resource.data, uid);
+
+        allow update: if isOwner(uid) &&
+          isSeatedInRoom(roomId) &&
+          isValidPlayerAction(request.resource.data, uid) &&
+          uidNotModified() &&
+          request.resource.data.handNumber >= resource.data.handNumber;
+
+        allow delete: if isRoomHost(roomId);
+      }
+
+      // -------------------------------------------------------------
+      // End-Game Votes: seated players vote to end room & show leaderboard.
+      // -------------------------------------------------------------
+      match /votes/{uid} {
+        allow get, list: if isSeatedInRoom(roomId);
+
+        allow create: if isOwner(uid) &&
+          isSeatedInRoom(roomId) &&
+          isValidEndVote(request.resource.data, uid);
+
+        allow update: if isOwner(uid) &&
+          isSeatedInRoom(roomId) &&
+          isValidEndVote(request.resource.data, uid) &&
+          uidNotModified();
+
+        allow delete: if roomExists(roomId) && (isOwner(uid) || isRoomHost(roomId));
+      }
+    }
+
+    // Default deny everything not explicitly matched above.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
